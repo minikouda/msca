@@ -4,6 +4,7 @@ from typing import Optional
 class Settings(BaseSettings):
     # Anthropic API Configuration
     ANTHROPIC_API_KEY: str
+    ANTHROPIC_MODEL: str = "claude-haiku-4-5-20251001"
     
     # Docker Configuration
     DOCKER_IMAGE_NAME: str = "computer-use-demo:latest"
@@ -20,5 +21,3 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
-print(f"DEBUG: Loaded API Key length: {len(settings.ANTHROPIC_API_KEY)}")
-print(f"DEBUG: Masked Key: {settings.ANTHROPIC_API_KEY[:10]}...{settings.ANTHROPIC_API_KEY[-5:]}")

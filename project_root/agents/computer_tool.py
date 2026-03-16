@@ -111,7 +111,7 @@ class ComputerTool:
         # Format for Anthropic Tool Use
         return {
             "name": "computer",
-            "type": "computer_20241022",
+            "type": "computer_20250124",
             "display_width_px": self.width,
             "display_height_px": self.height,
             "display_number": self.display_num,

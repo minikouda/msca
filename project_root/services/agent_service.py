@@ -45,14 +45,14 @@ class AgentService:
             # 4. Agent Loop
             messages = [{"role": "user", "content": prompt}]
             
-            # We'll run a max of 10 iterations for safety in this demo
+            # We'll run a max of 15 iterations for safety in this demo
             for i in range(15):
                 response = await self.client.beta.messages.create(
-                    model="claude-3-5-sonnet-20241022",
+                    model=settings.ANTHROPIC_MODEL,
                     max_tokens=4096,
                     messages=messages,
                     tools=[computer_tool.to_params()],
-                    betas=["computer-use-2024-10-22"]
+                    betas=["computer-use-2024-10-22", "computer-use-2025-01-24"]
                 )
 
                 # Process response
