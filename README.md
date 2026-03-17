@@ -1,183 +1,174 @@
-# Anthropic Computer Use Demo
+# Claude Computer Use — Multi-Session Agent Backend
 
-> [!NOTE]
-> Now featuring support for the new Claude 4 models! The latest Claude Opus 4.5 (claude-opus-4-5-20251101) is now available, along with Claude Sonnet 4.5 (claude-sonnet-4-5-20250929), Claude Sonnet 4 (claude-sonnet-4-20250514), Claude Opus 4 (claude-opus-4-20250514), and Claude Haiku 4.5 (claude-haiku-4-5-20251001). These models bring next-generation capabilities with the updated str_replace_based_edit_tool that replaces the previous str_replace_editor tool. The undo_edit command has been removed in this latest version for a more streamlined experience.
+**Author: Shizhe Zhang**
 
-> [!CAUTION]
-> Computer use is a beta feature. Please be aware that computer use poses unique risks that are distinct from standard API features or chat interfaces. These risks are heightened when using computer use to interact with the internet. To minimize risks, consider taking precautions such as:
->
-> 1. Use a dedicated virtual machine or container with minimal privileges to prevent direct system attacks or accidents.
-> 2. Avoid giving the model access to sensitive data, such as account login information, to prevent information theft.
-> 3. Limit internet access to an allowlist of domains to reduce exposure to malicious content.
-> 4. Ask a human to confirm decisions that may result in meaningful real-world consequences as well as any tasks requiring affirmative consent, such as accepting cookies, executing financial transactions, or agreeing to terms of service.
->
-> In some circumstances, Claude will follow commands found in content even if it conflicts with the user's instructions. For example, instructions on webpages or contained in images may override user instructions or cause Claude to make mistakes. We suggest taking precautions to isolate Claude from sensitive data and actions to avoid risks related to prompt injection.
->
-> Finally, please inform end users of relevant risks and obtain their consent prior to enabling computer use in your own products.
+A production-ready, async multi-session backend for Anthropic's Claude Computer Use API. Each user task runs in an isolated Docker container with its own virtual desktop (Xvfb + Firefox + noVNC), orchestrated by a FastAPI backend with real-time WebSocket streaming.
 
-This repository helps you get started with computer use on Claude, with reference implementations of:
+---
 
-- Build files to create a Docker container with all necessary dependencies
-- A computer use agent loop using the Claude API, Bedrock, or Vertex to access Claude Opus 4.5, Claude Sonnet 4.5, Claude Sonnet 4, Claude Opus 4, Claude Haiku 4.5, Claude 3.7 Sonnet, and Claude 3.5 Sonnet models
-- Anthropic-defined computer use tools
-- A streamlit app for interacting with the agent loop
+## Demo
 
-Please use [this form](https://forms.gle/BT1hpBrqDPDUrCqo7) to provide feedback on the quality of the model responses, the API itself, or the quality of the documentation - we cannot wait to hear from you!
+> 🎬 **Demo video coming soon** — will include audio walkthrough of launching concurrent sessions, live VNC view, and chat streaming.
 
-> [!IMPORTANT]
-> The Beta API used in this reference implementation is subject to change. Please refer to the [API release notes](https://docs.claude.com/en/release-notes/api) for the most up-to-date information.
+`[PLACEHOLDER: demo.mp4]`
 
-> [!IMPORTANT]
-> The components are weakly separated: the agent loop runs in the container being controlled by Claude, can only be used by one session at a time, and must be restarted or reset between sessions if necessary.
+---
 
-## Quickstart: running the Docker container
+## Architecture Overview
 
-### Claude API
+```
+Browser (3-panel UI)
+  ├── REST API  →  FastAPI (project_root/)
+  ├── WebSocket →  real-time thoughts / screenshots / tool calls
+  └── VNC iframe → noVNC inside worker container
 
-> [!TIP]
-> You can find your API key in the [Claude Console](https://console.anthropic.com/).
-
-```bash
-export ANTHROPIC_API_KEY=%your_api_key%
-docker run \
-    -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
-    -v $HOME/.anthropic:/home/computeruse/.anthropic \
-    -p 5900:5900 \
-    -p 8501:8501 \
-    -p 6080:6080 \
-    -p 8080:8080 \
-    -it ghcr.io/anthropics/anthropic-quickstarts:computer-use-demo-latest
+FastAPI Backend
+  ├── POST /sessions   → asyncio.create_task → agent loop
+  ├── docker_service   → spawns sibling worker containers
+  ├── agent_service    → Anthropic API + ComputerTool
+  └── SQLite (async)   → sessions + full message history
 ```
 
-Once the container is running, see the [Accessing the demo app](#accessing-the-demo-app) section below for instructions on how to connect to the interface.
+---
 
-### Bedrock
+## Dev Setup
 
-> [!TIP]
-> To use the new Claude 3.7 Sonnet on Bedrock, you first need to [request model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access-modify.html).
+### Prerequisites
 
-You'll need to pass in AWS credentials with appropriate permissions to use Claude on Bedrock.
-You have a few options for authenticating with Bedrock. See the [boto3 documentation](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html#environment-variables) for more details and options.
+- Docker + Docker Compose
+- Python 3.12+ (for local dev only)
+- Anthropic API key
 
-#### Option 1: (suggested) Use the host's AWS credentials file and AWS profile
-
-```bash
-export AWS_PROFILE=<your_aws_profile>
-docker run \
-    -e API_PROVIDER=bedrock \
-    -e AWS_PROFILE=$AWS_PROFILE \
-    -e AWS_REGION=us-west-2 \
-    -v $HOME/.aws:/home/computeruse/.aws \
-    -v $HOME/.anthropic:/home/computeruse/.anthropic \
-    -p 5900:5900 \
-    -p 8501:8501 \
-    -p 6080:6080 \
-    -p 8080:8080 \
-    -it ghcr.io/anthropics/anthropic-quickstarts:computer-use-demo-latest
-```
-
-Once the container is running, see the [Accessing the demo app](#accessing-the-demo-app) section below for instructions on how to connect to the interface.
-
-#### Option 2: Use an access key and secret
+### 1. Clone & configure
 
 ```bash
-export AWS_ACCESS_KEY_ID=%your_aws_access_key%
-export AWS_SECRET_ACCESS_KEY=%your_aws_secret_access_key%
-export AWS_SESSION_TOKEN=%your_aws_session_token%
-docker run \
-    -e API_PROVIDER=bedrock \
-    -e AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID \
-    -e AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY \
-    -e AWS_SESSION_TOKEN=$AWS_SESSION_TOKEN \
-    -e AWS_REGION=us-west-2 \
-    -v $HOME/.anthropic:/home/computeruse/.anthropic \
-    -p 5900:5900 \
-    -p 8501:8501 \
-    -p 6080:6080 \
-    -p 8080:8080 \
-    -it ghcr.io/anthropics/anthropic-quickstarts:computer-use-demo-latest
+git clone <repo-url>
+cd Backend_Claude_Dev
+cp .env.example .env
+# Edit .env and set your ANTHROPIC_API_KEY
 ```
 
-Once the container is running, see the [Accessing the demo app](#accessing-the-demo-app) section below for instructions on how to connect to the interface.
-
-### Vertex
-
-You'll need to pass in Google Cloud credentials with appropriate permissions to use Claude on Vertex.
+### 2. Build and run
 
 ```bash
-docker build . -t computer-use-demo
-gcloud auth application-default login
-export VERTEX_REGION=%your_vertex_region%
-export VERTEX_PROJECT_ID=%your_vertex_project_id%
-docker run \
-    -e API_PROVIDER=vertex \
-    -e CLOUD_ML_REGION=$VERTEX_REGION \
-    -e ANTHROPIC_VERTEX_PROJECT_ID=$VERTEX_PROJECT_ID \
-    -v $HOME/.config/gcloud/application_default_credentials.json:/home/computeruse/.config/gcloud/application_default_credentials.json \
-    -p 5900:5900 \
-    -p 8501:8501 \
-    -p 6080:6080 \
-    -p 8080:8080 \
-    -it computer-use-demo
+# Build both the worker image and backend, then start
+docker build -t computer-use-demo:latest .          # worker image (Xvfb + Firefox + noVNC)
+docker compose up --build                           # backend (FastAPI)
 ```
 
-Once the container is running, see the [Accessing the demo app](#accessing-the-demo-app) section below for instructions on how to connect to the interface.
+### 3. Open the UI
 
-This example shows how to use the Google Cloud Application Default Credentials to authenticate with Vertex.
-You can also set `GOOGLE_APPLICATION_CREDENTIALS` to use an arbitrary credential file, see the [Google Cloud Authentication documentation](https://cloud.google.com/docs/authentication/application-default-credentials#GAC) for more details.
-
-### Accessing the demo app
-
-Once the container is running, open your browser to [http://localhost:8080](http://localhost:8080) to access the combined interface that includes both the agent chat and desktop view.
-
-The container stores settings like the API key and custom system prompt in `~/.anthropic/`. Mount this directory to persist these settings between container runs.
-
-Alternative access points:
-
-- Streamlit interface only: [http://localhost:8501](http://localhost:8501)
-- Desktop view only: [http://localhost:6080/vnc.html](http://localhost:6080/vnc.html)
-- Direct VNC connection: `vnc://localhost:5900` (for VNC clients)
-
-## Screen size
-
-Environment variables `WIDTH` and `HEIGHT` can be used to set the screen size. For example:
-
-```bash
-docker run \
-    -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
-    -v $HOME/.anthropic:/home/computeruse/.anthropic \
-    -p 5900:5900 \
-    -p 8501:8501 \
-    -p 6080:6080 \
-    -p 8080:8080 \
-    -e WIDTH=1920 \
-    -e HEIGHT=1080 \
-    -it ghcr.io/anthropics/anthropic-quickstarts:computer-use-demo-latest
+```
+http://localhost:8000
 ```
 
-We do not recommend sending screenshots in resolutions above [XGA/WXGA](https://en.wikipedia.org/wiki/Display_resolution_standards#XGA) to avoid issues related to [image resizing](https://docs.claude.com/en/docs/build-with-claude/vision#evaluate-image-size).
-Relying on the image resizing behavior in the API will result in lower model accuracy and slower performance than implementing scaling in your tools directly. The `computer` tool implementation in this project demonstrates how to scale both images and coordinates from higher resolutions to the suggested resolutions.
+Click **"New Agent Task"**, type a prompt (e.g. `Search the weather in Dubai`), and watch the agent run in real time.
 
-When implementing computer use yourself, we recommend using XGA resolution (1024x768):
+### Environment variables
 
-- For higher resolutions: Scale the image down to XGA and let the model interact with this scaled version, then map the coordinates back to the original resolution proportionally.
-- For lower resolutions or smaller devices (e.g. mobile devices): Add black padding around the display area until it reaches 1024x768.
+| Variable | Description |
+|---|---|
+| `ANTHROPIC_API_KEY` | Your Anthropic API key (required) |
 
-## Development
+---
 
-```bash
-./setup.sh  # configure venv, install development dependencies, and install pre-commit hooks
-docker build . -t computer-use-demo:local  # manually build the docker image (optional)
-export ANTHROPIC_API_KEY=%your_api_key%
-docker run \
-    -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
-    -v $(pwd)/computer_use_demo:/home/computeruse/computer_use_demo/ `# mount local python module for development` \
-    -v $HOME/.anthropic:/home/computeruse/.anthropic \
-    -p 5900:5900 \
-    -p 8501:8501 \
-    -p 6080:6080 \
-    -p 8080:8080 \
-    -it computer-use-demo:local  # can also use ghcr.io/anthropics/anthropic-quickstarts:computer-use-demo-latest
+## API Documentation
+
+Interactive Swagger docs available at `http://localhost:8000/docs` when the server is running.
+
+### Sessions
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/v1/sessions` | List all sessions (newest first) |
+| `POST` | `/api/v1/sessions` | Create and start a new agent session |
+| `GET` | `/api/v1/sessions/{id}` | Get session status and metadata |
+| `GET` | `/api/v1/sessions/{id}/messages` | Get full chat history for a session |
+
+**POST `/api/v1/sessions`**
+```json
+// Request
+{ "prompt": "Search the weather in Dubai" }
+
+// Response
+{
+  "id": "uuid",
+  "prompt": "Search the weather in Dubai",
+  "status": "pending",
+  "vnc_port": null,
+  "created_at": "2026-03-16T10:00:00Z"
+}
 ```
 
-The docker run command above mounts the repo inside the docker image, such that you can edit files from the host. Streamlit is already configured with auto reloading.
+### WebSocket
+
+```
+WS /api/v1/ws/{session_id}
+```
+
+**Incoming message types:**
+
+| `type` | Payload | Description |
+|--------|---------|-------------|
+| `message` | `{role, content}` | Persisted chat message (user/assistant/tool) |
+| `screenshot` | `{data: base64}` | Latest screenshot from the VM |
+| `vnc_ready` | `{vnc_port}` | VNC is ready to connect |
+| `status` | `{content}` | `running` / `completed` / `failed` |
+| `error` | `{content}` | Agent error message |
+
+---
+
+## Sequence Diagram
+
+```
+Client          FastAPI         AgentService      Docker          Anthropic API
+  │                │                 │               │                  │
+  │─POST /sessions─▶                 │               │                  │
+  │                │─create_task────▶│               │                  │
+  │◀───session_id──│                 │               │                  │
+  │                │                 │─spawn_worker─▶│                  │
+  │─WS connect────▶│                 │               │                  │
+  │                │                 │◀──container_id─│                  │
+  │◀──vnc_ready────│◀────broadcast───│               │                  │
+  │                │                 │                                   │
+  │                │                 │────── messages.create ───────────▶│
+  │                │                 │◀───── assistant response ─────────│
+  │◀──thought──────│◀────broadcast───│                                   │
+  │                │                 │─── exec xdotool in container ────▶│
+  │◀──screenshot───│◀────broadcast───│                                   │
+  │                │                 │  (loop max 15 turns)              │
+  │◀──status:done──│◀────broadcast───│                                   │
+```
+
+---
+
+## Project Structure
+
+```
+project_root/       FastAPI backend
+  api/              REST + WebSocket routes
+  services/         agent loop, Docker orchestration
+  agents/           ComputerTool (xdotool actions)
+  core/             config, WebSocket manager
+  db/               SQLAlchemy models + async engine
+  schemas/          Pydantic request/response models
+
+image/              Worker container scripts
+  entrypoint.sh     starts Xvfb → noVNC → Firefox
+  *.sh              individual service startup scripts
+
+index.html          3-panel frontend (sidebar / VNC / chat)
+Dockerfile          worker image
+Dockerfile.backend  backend image
+docker-compose.yml  service wiring
+```
+
+---
+
+## Concurrency Model
+
+Each session runs as an independent `asyncio.create_task` coroutine. While one session awaits an Anthropic API response or Docker exec, other sessions continue running — no threads, no blocking. Each session has:
+
+- Its own Docker container (isolated display, filesystem, network)
+- Its own WebSocket channel (messages scoped by `session_id`)
+- Its own DB rows (sessions + messages tables)
