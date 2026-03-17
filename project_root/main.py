@@ -1,4 +1,8 @@
+import logging
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from project_root.api.task_router import router as task_router
 from project_root.db.database import init_db
 from contextlib import asynccontextmanager
@@ -17,6 +21,10 @@ app = FastAPI(
 )
 
 app.include_router(task_router, prefix="/api/v1")
+
+@app.get("/")
+async def serve_frontend():
+    return FileResponse("/app/index.html")
 
 if __name__ == "__main__":
     import uvicorn

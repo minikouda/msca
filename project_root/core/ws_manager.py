@@ -1,6 +1,5 @@
 from fastapi import WebSocket
 from typing import Dict, List
-import json
 
 class ConnectionManager:
     def __init__(self):
@@ -21,13 +20,13 @@ class ConnectionManager:
 
     async def broadcast_to_session(self, session_id: str, message: dict):
         if session_id in self.active_connections:
-            # Create a copy of the list to avoid issues during iteration if a connection closes
+            # Iterate a copy so we can safely remove dead connections mid-loop
             connections = self.active_connections[session_id][:]
             for connection in connections:
                 try:
                     await connection.send_json(message)
                 except Exception:
-                    # Connection might be closed, disconnect will handle cleanup on next turn or error
-                    pass
+                    # Connection is dead — evict it immediately so future broadcasts skip it
+                    self.disconnect(session_id, connection)
 
 manager = ConnectionManager()

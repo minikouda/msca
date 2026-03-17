@@ -1,19 +1,38 @@
 import asyncio
+import json
 from anthropic import AsyncAnthropic
 from project_root.core.config import settings
 from project_root.core.ws_manager import manager
 from project_root.services.docker_service import docker_service
 from project_root.agents.computer_tool import ComputerTool
 from project_root.db.database import async_session
-from project_root.db.models import SessionModel, SessionStatus
+from project_root.db.models import SessionModel, SessionStatus, MessageModel, MessageRole
 from sqlalchemy import update
 import logging
+from typing import Dict, cast
 
 logger = logging.getLogger(__name__)
 
 class AgentService:
     def __init__(self):
         self.client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+        # session_id -> ComputerTool instance for HITL
+        self.active_tools: Dict[str, ComputerTool] = {}
+
+    async def _save_message(self, session_id: str, role: MessageRole, content):
+        """Persist a chat message to the DB and broadcast it over WebSocket."""
+        content_str = content if isinstance(content, str) else json.dumps(content)
+        async with async_session() as db:
+            msg = MessageModel(session_id=session_id, role=role, content=content_str)
+            db.add(msg)
+            await db.commit()
+            await db.refresh(msg)
+        await manager.broadcast_to_session(session_id, {
+            "type": "message",
+            "id": msg.id,
+            "role": role.value,
+            "content": content_str,
+        })
 
     async def run_task(self, session_id: str, prompt: str):
         container_id = None
@@ -25,14 +44,24 @@ class AgentService:
             worker_info = await docker_service.spawn_worker(session_id)
             container_id = worker_info["container_id"]
             
-            # Update container_id in DB
+            # Update container_id and vnc_port in DB so the frontend can connect
             async with async_session() as db:
                 await db.execute(
                     update(SessionModel)
                     .where(SessionModel.id == session_id)
-                    .values(container_id=container_id)
+                    .values(container_id=container_id, vnc_port=str(worker_info["vnc_port"]))
                 )
                 await db.commit()
+
+            # Broadcast vnc_port immediately so the frontend can open the viewer
+            await manager.broadcast_to_session(session_id, {
+                "type": "vnc_ready",
+                "vnc_port": worker_info["vnc_port"]
+            })
+
+            # Wait for services inside the container (Xvfb, Firefox) to fully start.
+            # Without this, the first tool call will fail with a "cannot open display" error.
+            await asyncio.sleep(15.0)
 
             # 3. Initialize Tool
             computer_tool = ComputerTool(
@@ -41,39 +70,46 @@ class AgentService:
                 height=settings.DISPLAY_HEIGHT,
                 display_num=settings.DISPLAY_NUM
             )
+            self.active_tools[session_id] = computer_tool
 
             # 4. Agent Loop
             messages = [{"role": "user", "content": prompt}]
-            
-            # We'll run a max of 15 iterations for safety in this demo
-            for i in range(15):
+            await self._save_message(session_id, MessageRole.USER, prompt)
+
+            for _ in range(15):  # max 15 agentic turns per session
                 response = await self.client.beta.messages.create(
                     model=settings.ANTHROPIC_MODEL,
                     max_tokens=4096,
-                    messages=messages,
-                    tools=[computer_tool.to_params()],
-                    betas=["computer-use-2024-10-22", "computer-use-2025-01-24"]
+                    messages=messages,  # type: ignore[arg-type]
+                    tools=[computer_tool.to_params()],  # type: ignore[arg-type]
+                    betas=["computer-use-2025-01-24"]
                 )
 
-                # Process response
-                messages.append({"role": "assistant", "content": response.content})
-                
-                # Stream thought to client
+                messages.append({"role": "assistant", "content": response.content})  # type: ignore[dict-item]
+
                 thought = "".join([c.text for c in response.content if c.type == "text"])
                 if thought:
-                    await manager.broadcast_to_session(session_id, {"type": "thought", "content": thought})
+                    await self._save_message(session_id, MessageRole.ASSISTANT, thought)
 
                 tool_use = [c for c in response.content if c.type == "tool_use"]
                 if not tool_use:
-                    break # Task finished
-                
+                    break
+
                 tool_results = []
                 for tool in tool_use:
                     if tool.name == "computer":
-                        await manager.broadcast_to_session(session_id, {"type": "tool_use", "action": tool.input["action"]})
-                        
+                        action = cast(str, tool.input["action"])
+                        tool_use_content = {"tool_use_id": tool.id, "action": action, "input": dict(cast(Dict[str, str], tool.input))}
+                        await self._save_message(session_id, MessageRole.TOOL_USE, tool_use_content)
+
                         try:
-                            result = await computer_tool(**tool.input)
+                            tool_input = cast(Dict[str, str], tool.input)
+                            result = await computer_tool(**tool_input)
+                            result_content = {
+                                "tool_use_id": tool.id,
+                                "output": result.output,
+                                "has_screenshot": bool(result.base64_image)
+                            }
                             tool_results.append({
                                 "type": "tool_result",
                                 "tool_use_id": tool.id,
@@ -82,11 +118,11 @@ class AgentService:
                                     {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": result.base64_image}}
                                 ] if result.base64_image else result.output
                             })
-                            
-                            # Stream screenshot back to client if present
+                            await self._save_message(session_id, MessageRole.TOOL_RESULT, result_content)
+
                             if result.base64_image:
                                 await manager.broadcast_to_session(session_id, {
-                                    "type": "screenshot", 
+                                    "type": "screenshot",
                                     "data": result.base64_image
                                 })
                         except Exception as e:
@@ -96,19 +132,21 @@ class AgentService:
                                 "content": f"Error: {str(e)}",
                                 "is_error": True
                             })
+                            await self._save_message(session_id, MessageRole.TOOL_RESULT, {"tool_use_id": tool.id, "error": str(e)})
 
-                messages.append({"role": "user", "content": tool_results})
+                messages.append({"role": "user", "content": tool_results})  # type: ignore[dict-item]
 
             await self._update_session_status(session_id, SessionStatus.COMPLETED)
             await manager.broadcast_to_session(session_id, {"type": "status", "content": "completed"})
 
         except Exception as e:
-            logger.error(f"Error in agent session {session_id}: {e}")
+            import traceback
+            logger.error(f"Error in agent session {session_id}: {e}\n{traceback.format_exc()}")
             await self._update_session_status(session_id, SessionStatus.FAILED)
             await manager.broadcast_to_session(session_id, {"type": "error", "content": str(e)})
         finally:
+            self.active_tools.pop(session_id, None)
             if container_id:
-                # 5. Cleanup
                 await docker_service.teardown_worker(container_id)
 
     async def _update_session_status(self, session_id: str, status: SessionStatus):
