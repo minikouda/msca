@@ -1,6 +1,4 @@
-# Claude Computer Use — Multi-Session Agent Backend
-
-**Author: Shizhe Zhang**
+# Author: Shizhe Zhang
 
 A production-ready, async multi-session backend for Anthropic's Claude Computer Use API. Each user task runs in an isolated Docker container with its own virtual desktop (Xvfb + Firefox + noVNC), orchestrated by a FastAPI backend with real-time WebSocket streaming.
 
@@ -42,7 +40,7 @@ FastAPI Backend
 ### 1. Clone & configure
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/minikouda/claude_agent_challenge.git
 cd Backend_Claude_Dev
 cp .env.example .env
 # Edit .env and set your ANTHROPIC_API_KEY
