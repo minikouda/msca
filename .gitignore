@@ -3,5 +3,15 @@
 __pycache__
 .pytest_cache
 
-legacy
-workspace
+# Runtime / generated
+legacy/
+workspaces/
+sessions.db
+server.log
+
+# env
+.env
+
+# Challenge brief HTML files
+*.html
+!index.html
