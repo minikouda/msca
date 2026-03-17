@@ -6,9 +6,7 @@ A production-ready, async multi-session backend for Anthropic's Claude Computer 
 
 ## Demo
 
-> 🎬 **Demo video coming soon** — will include audio walkthrough of launching concurrent sessions, live VNC view, and chat streaming.
-
-`[PLACEHOLDER: demo.mp4]`
+[![Demo Video](https://img.youtube.com/vi/43Om5JaO_EE/maxresdefault.jpg)](https://youtu.be/43Om5JaO_EE)
 
 ---
 

@@ -337,7 +337,8 @@
     <div class="vnc-toolbar">
       <span>Virtual Machine</span>
       <span id="vnc-status" style="color:#484f58;">— No active session</span>
-      <a id="vnc-open-link" href="#" target="_blank" class="vnc-url" style="display:none; margin-left:auto;">Open in new tab ↗</a>
+      <button id="vnc-reconnect-btn" onclick="forceReconnectVNC()" style="display:none; margin-left:auto; background:#21262d; border:1px solid #30363d; color:#c9d1d9; padding:3px 10px; border-radius:6px; cursor:pointer; font-size:12px;">Show Virtual Machine</button>
+      <a id="vnc-open-link" href="#" target="_blank" class="vnc-url" style="display:none;">Open in new tab ↗</a>
     </div>
     <div class="vnc-frame-wrap">
       <div class="vnc-placeholder" id="vnc-placeholder">
@@ -417,16 +418,6 @@ async function loadSessions() {
   try {
     sessions = await apiFetch('/api/v1/sessions');
     renderSessionList();
-    // If the active session now has a vnc_port but the iframe isn't loaded yet, connect.
-    if (activeSessionId) {
-      const active = sessions.find(s => s.id === activeSessionId);
-      const iframe = document.getElementById('vnc-iframe');
-      if (active && active.vnc_port && active.status === 'running' && iframe.style.display === 'none') {
-        connectVNC(active.id);
-      } else if (active && (active.status === 'completed' || active.status === 'failed') && iframe.style.display === 'none') {
-        showVNCMessage('Session ended — desktop no longer available');
-      }
-    }
   } catch (e) { console.error('Failed to load sessions', e); }
 }
 
@@ -473,21 +464,11 @@ async function selectSession(id) {
   // Load history
   try {
     const msgs = await apiFetch(`/api/v1/sessions/${id}/messages`);
-    msgs.forEach(m => appendMessage(m.role, JSON.parse(m.content).text || m.content, {id: m.id}));
+    msgs.forEach(m => appendMessage(m.role, tryParseContent(m.content), {id: m.id}));
   } catch (e) { /* empty history is fine */ }
 
-  // Load VNC based on session state
-  const session = sessions.find(s => s.id === id);
-  if (session && session.vnc_port && session.status === 'running') {
-    connectVNC(session.id);
-  } else if (session && (session.status === 'completed' || session.status === 'failed')) {
-    showVNCMessage('Session ended — desktop no longer available');
-  } else if (session && (session.status === 'pending' || session.status === 'running')) {
-    showVNCMessage('VM is starting up…\nDesktop will appear automatically');
-  }
-
-  // Connect WebSocket for live updates
   connectWebSocket(id);
+  startVNCPoller(id);
 }
 
 // ─── WebSocket ───────────────────────────────────────────
@@ -500,12 +481,67 @@ function connectWebSocket(sessionId) {
     const msg = JSON.parse(data);
     handleWsMessage(msg);
   };
+
+  // Reconnect if the WS drops while session is still running
   ws.onclose = () => {
-    if (sessionId === activeSessionId) {
-      // refresh session status in sidebar
-      refreshSession(sessionId);
-    }
+    if (sessionId !== activeSessionId) return;
+    refreshSession(sessionId);
+    setTimeout(() => {
+      if (sessionId === activeSessionId) connectWebSocket(sessionId);
+    }, 3000);
   };
+
+  // Keepalive ping every 20s so the connection doesn't idle-close
+  ws.onopen = () => {
+    const ping = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'ping'}));
+      } else {
+        clearInterval(ping);
+      }
+    }, 20000);
+  };
+}
+
+// ─── VNC readiness poller ────────────────────────────────
+// Polls the session REST endpoint every 2s until vnc_port appears,
+// then connects. This is the single source of truth — no dependency
+// on the WS vnc_ready event arriving at the right moment.
+let vncPollTimer = null;
+
+function startVNCPoller(sessionId) {
+  stopVNCPoller();
+  showVNCMessage('VM is starting up…');
+  // Show reconnect button immediately so user can force-connect at any time
+  document.getElementById('vnc-reconnect-btn').style.display = 'inline-block';
+
+  vncPollTimer = setInterval(async () => {
+    if (sessionId !== activeSessionId) { stopVNCPoller(); return; }
+    // Already showing VNC — stop polling
+    const iframe = document.getElementById('vnc-iframe');
+    if (iframe.dataset.session === sessionId && iframe.style.display === 'block') {
+      stopVNCPoller(); return;
+    }
+    try {
+      const s = await apiFetch(`/api/v1/sessions/${sessionId}`);
+      // Update session in list
+      const idx = sessions.findIndex(x => x.id === sessionId);
+      if (idx !== -1) sessions[idx] = s;
+      renderSessionList();
+
+      if (s.vnc_port && (s.status === 'running' || s.status === 'completed')) {
+        stopVNCPoller();
+        connectVNC(sessionId);
+      } else if (s.status === 'failed' && !s.vnc_port) {
+        stopVNCPoller();
+        showVNCMessage('Session failed — desktop unavailable');
+      }
+    } catch (e) { /* retry next tick */ }
+  }, 2000);
+}
+
+function stopVNCPoller() {
+  if (vncPollTimer) { clearInterval(vncPollTimer); vncPollTimer = null; }
 }
 
 function handleWsMessage(msg) {
@@ -523,15 +559,11 @@ function handleWsMessage(msg) {
       appendScreenshot(msg.data);
       break;
     case 'vnc_ready':
-      connectVNC(activeSessionId);
+      // Poller handles VNC connection — just refresh the sidebar status
       refreshSession(activeSessionId);
       break;
     case 'status':
       refreshSession(activeSessionId);
-      if (msg.content === 'running') {
-        const iframe = document.getElementById('vnc-iframe');
-        if (iframe.style.display === 'none') showVNCMessage('VM is starting up…\nDesktop will appear automatically');
-      }
       if (msg.content === 'completed' || msg.content === 'failed') {
         loadSessions();
       }
@@ -580,11 +612,24 @@ function appendScreenshot(b64) {
 }
 
 // ─── VNC ─────────────────────────────────────────────────
+async function forceReconnectVNC() {
+  if (!activeSessionId) return;
+  try {
+    const s = await apiFetch(`/api/v1/sessions/${activeSessionId}`);
+    if (!s.vnc_port) {
+      alert('VNC not ready yet — VM is still starting up.');
+      return;
+    }
+    const iframe = document.getElementById('vnc-iframe');
+    iframe.dataset.session = ''; // clear idempotency guard
+    connectVNC(activeSessionId);
+  } catch(e) { alert('Failed to fetch session: ' + e.message); }
+}
+
 function connectVNC(sessionId) {
   // Route through the backend proxy — browser never touches the dynamic port directly.
   const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const wsUrl = encodeURIComponent(`${wsProto}://${location.host}/api/v1/sessions/${sessionId}/vnc-ws`);
-  const url = `/api/v1/sessions/${sessionId}/vnc/vnc.html?autoconnect=true&resize=scale&show_dot=true&path=api/v1/sessions/${sessionId}/vnc-ws`;
+  const url = `/api/v1/sessions/${sessionId}/vnc/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=2000&resize=scale&show_dot=true&path=api/v1/sessions/${sessionId}/vnc-ws`;
   const iframe = document.getElementById('vnc-iframe');
   // Don't reload if already showing this session
   if (iframe.style.display === 'block' && iframe.dataset.session === sessionId) return;
@@ -594,13 +639,25 @@ function connectVNC(sessionId) {
   iframe.src = url;
   document.getElementById('vnc-status').textContent = 'Connected';
   document.getElementById('vnc-status').style.color = '#3fb950';
+  document.getElementById('vnc-reconnect-btn').style.display = 'inline-block';
   const link = document.getElementById('vnc-open-link');
   link.href = url;
   link.style.display = 'inline';
 }
 
 function clearVNC() {
-  showVNCMessage('Select or start a session\nto see the live desktop');
+  stopVNCPoller();
+  const placeholder = document.getElementById('vnc-placeholder');
+  placeholder.style.display = 'flex';
+  placeholder.querySelector('p').innerText = 'Select or start a session\nto see the live desktop';
+  const iframe = document.getElementById('vnc-iframe');
+  iframe.style.display = 'none';
+  iframe.src = '';
+  iframe.dataset.session = '';
+  document.getElementById('vnc-status').textContent = '— No active session';
+  document.getElementById('vnc-status').style.color = '#484f58';
+  document.getElementById('vnc-open-link').style.display = 'none';
+  document.getElementById('vnc-reconnect-btn').style.display = 'none';
 }
 
 function showVNCMessage(text) {
@@ -613,6 +670,7 @@ function showVNCMessage(text) {
   document.getElementById('vnc-status').textContent = '— No active session';
   document.getElementById('vnc-status').style.color = '#484f58';
   document.getElementById('vnc-open-link').style.display = 'none';
+  // Note: reconnect button visibility is managed separately
 }
 
 // ─── Helpers ─────────────────────────────────────────────

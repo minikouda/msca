@@ -15,3 +15,10 @@ server.log
 # Challenge brief HTML files
 *.html
 !index.html
+
+# Screen recordings / large media
+*.mov
+*.mp4
+
+# Claude Code internal
+.claude/
