@@ -1,0 +1,22 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8000:8000"
+      # Worker container noVNC ports are assigned dynamically by Docker at runtime (ports={"6080/tcp": None}).
+      # No static port range needed here.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./workspaces:/app/workspaces
+    environment:
+      - DOCKER_IMAGE_NAME=computer-use-demo:latest
+      # Pass the HOST's absolute path to the workspaces folder
+      - HOST_WORKSPACE_PATH=${PWD}/workspaces
+    env_file:
+      - .env
+    restart: unless-stopped
+
+# Pre-requisite: Build the worker image first:
+#   docker build -t computer-use-demo:latest .

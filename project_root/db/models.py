@@ -16,7 +16,8 @@ class SessionModel(Base):
     prompt = Column(Text, nullable=False)
     status = Column(Enum(SessionStatus), default=SessionStatus.PENDING)
     container_id = Column(String, nullable=True)
-    vnc_port = Column(String, nullable=True)  # host port for noVNC (:6080 inside container)
+    vnc_port = Column(String, nullable=True)      # host port (legacy, kept for reference)
+    container_ip = Column(String, nullable=True)  # internal Docker IP for backend proxy
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 

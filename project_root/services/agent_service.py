@@ -44,24 +44,30 @@ class AgentService:
             worker_info = await docker_service.spawn_worker(session_id)
             container_id = worker_info["container_id"]
             
-            # Update container_id and vnc_port in DB so the frontend can connect
+            # Get the container's internal Docker IP for the backend VNC proxy
+            container_ip = await docker_service.get_container_ip(container_id)
+
+            # Update container_id, vnc_port and container_ip in DB
             async with async_session() as db:
                 await db.execute(
                     update(SessionModel)
                     .where(SessionModel.id == session_id)
-                    .values(container_id=container_id, vnc_port=str(worker_info["vnc_port"]))
+                    .values(
+                        container_id=container_id,
+                        vnc_port=str(worker_info["vnc_port"]),
+                        container_ip=container_ip,
+                    )
                 )
                 await db.commit()
 
-            # Broadcast vnc_port immediately so the frontend can open the viewer
+            # Wait for Xvfb, noVNC, x11vnc, and Firefox to fully start inside the container.
+            # noVNC/x11vnc need ~5s; Firefox needs the full 15s.
+            # Broadcast vnc_ready AFTER services are up so the browser connects successfully.
+            await asyncio.sleep(15.0)
             await manager.broadcast_to_session(session_id, {
                 "type": "vnc_ready",
                 "vnc_port": worker_info["vnc_port"]
             })
-
-            # Wait for services inside the container (Xvfb, Firefox) to fully start.
-            # Without this, the first tool call will fail with a "cannot open display" error.
-            await asyncio.sleep(15.0)
 
             # 3. Initialize Tool
             computer_tool = ComputerTool(
@@ -138,6 +144,8 @@ class AgentService:
 
             await self._update_session_status(session_id, SessionStatus.COMPLETED)
             await manager.broadcast_to_session(session_id, {"type": "status", "content": "completed"})
+            # Keep container alive briefly so the user can review the final desktop state.
+            await asyncio.sleep(60.0)
 
         except Exception as e:
             import traceback

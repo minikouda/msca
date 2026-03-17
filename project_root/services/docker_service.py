@@ -80,6 +80,18 @@ class DockerService:
             logger.error(f"Failed to spawn worker for session {session_id}: {e}")
             raise
 
+    async def get_container_ip(self, container_id: str) -> str:
+        """Return the container's IP on the default bridge network."""
+        container = await asyncio.to_thread(self.client.containers.get, container_id)
+        await asyncio.to_thread(container.reload)
+        networks = container.attrs["NetworkSettings"]["Networks"]
+        # Pick the first available network IP
+        for net in networks.values():
+            ip = net.get("IPAddress")
+            if ip:
+                return ip
+        raise RuntimeError(f"No IP found for container {container_id}")
+
     async def teardown_worker(self, container_id: str):
         try:
             container = await asyncio.to_thread(self.client.containers.get, container_id)

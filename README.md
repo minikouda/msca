@@ -41,7 +41,7 @@ FastAPI Backend
 
 ```bash
 git clone https://github.com/minikouda/claude_agent_challenge.git
-cd Backend_Claude_Dev
+cd claude_agent_challenge
 cp .env.example .env
 # Edit .env and set your ANTHROPIC_API_KEY
 ```
